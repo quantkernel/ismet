@@ -193,6 +193,10 @@ An empty `closed` list claims the venue has no weekday holiday in the new dates,
 Set half days and announced weekend sessions with `with_hours` on the extended calendar.
 An alias such as `XNSE` for `XBOM` is its own calendar, so extend and register each code the process trades.
 
+Once a venue publishes its list, it can ship to every user by adding an entry to `src/ismet/calendars/data/extensions.json` (`through`, every weekday in `closed`, and `source`).
+The bundled loader applies it with `extended_through`, so the same checks hold, and an alias inherits its target's entry.
+`scripts/update_calendars.py` never touches that file; when a regenerated snapshot covers an entry's dates, a unit test fails until the entry is removed, so the source's data always wins.
+
 ## FIX sessions
 
 `ismet.fix` is experimental, and these are the operational rules that differ from other providers.

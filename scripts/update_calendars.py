@@ -12,6 +12,9 @@ dates. Run this in a throwaway environment:
 Encoding per venue: ``eras`` are regular hours from a date onward, ``closed`` are
 weekdays with no session, ``extra`` are weekend sessions, ``special`` are sessions
 whose hours differ from their era. tests/differential proves the round trip.
+
+Holiday lists a venue publishes before exchange_calendars carries them live in
+``extensions.json`` beside the snapshot; this script leaves that file alone.
 """
 
 from __future__ import annotations

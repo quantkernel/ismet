@@ -381,3 +381,50 @@ def test_an_extension_refuses_what_it_cannot_honour(
 ) -> None:
     with pytest.raises(ValidationError, match=named):
         XBOM.extended_through(last, closed=closed, source=source)
+
+
+# Singapore's 2027 public holidays as the Ministry of Manpower gazetted them
+# (press release 2026-06-18): every weekday holiday, with Monday 8 February
+# standing in for Chinese New Year's Sunday. Labour Day (1 May) and Christmas
+# (25 December) fall on Saturdays and close nothing extra.
+SGX_2027_WEEKDAY_HOLIDAYS = [
+    date(2027, 1, 1),
+    date(2027, 2, 8),
+    date(2027, 3, 10),
+    date(2027, 3, 26),
+    date(2027, 5, 17),
+    date(2027, 5, 20),
+    date(2027, 8, 9),
+    date(2027, 10, 28),
+]
+
+
+def test_sgx_2027_is_bundled_from_the_gazetted_holidays() -> None:
+    xses = get_calendar("XSES")
+    assert xses.last_date == date(2027, 12, 31)
+    year = [date(2027, 1, 1) + timedelta(days=n) for n in range(365)]
+    weekdays = [d for d in year if d.weekday() < 5]
+    closed = [d for d in weekdays if not xses.is_session(d)]
+    assert closed == SGX_2027_WEEKDAY_HOLIDAYS
+    assert not any(xses.is_session(d) for d in year if d.weekday() >= 5)
+    # The snapshot's regular hours carry on, eves included, as in earlier years.
+    eve = xses.session(date(2027, 12, 31))
+    assert eve is not None
+    assert eve.open.astimezone(xses.tz).time() == time(9, 0)
+    assert eve.close.astimezone(xses.tz).time() == time(17, 0)
+    assert "Ministry of Manpower" in xses.source
+    with pytest.raises(CalendarOutOfRange):
+        xses.is_session(date(2028, 1, 3))
+
+
+def test_every_bundled_extension_still_reaches_past_its_snapshot() -> None:
+    """Once a regenerated snapshot covers an extension's dates, remove the entry."""
+    data = Path(__file__).resolve().parents[2] / "src" / "ismet" / "calendars" / "data"
+    snapshot = json.loads((data / "calendars.json").read_text(encoding="utf-8"))
+    extensions = json.loads((data / "extensions.json").read_text(encoding="utf-8"))
+    for venue, entry in extensions["venues"].items():
+        assert venue in snapshot["venues"], f"{venue} is not a snapshot venue"
+        through = date.fromisoformat(entry["through"])
+        covered = date.fromisoformat(snapshot["venues"][venue]["last"])
+        assert through > covered, f"{venue}: the snapshot covers {through}; remove it"
+        assert get_calendar(venue).last_date == through

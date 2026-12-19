@@ -450,6 +450,19 @@ def _snapshot() -> dict[str, Any]:
     return loaded
 
 
+@lru_cache(maxsize=1)
+def _extensions() -> dict[str, Any]:
+    """Holiday lists a venue published before the snapshot's source carries them."""
+    text = (
+        resources.files("ismet.calendars")
+        .joinpath("data")
+        .joinpath("extensions.json")
+        .read_text(encoding="utf-8")
+    )
+    venues: dict[str, Any] = json.loads(text)["venues"]
+    return venues
+
+
 _overrides: dict[str, TradingCalendar] = {}
 
 
@@ -457,9 +470,21 @@ _overrides: dict[str, TradingCalendar] = {}
 def _bundled(code: str) -> TradingCalendar:
     snapshot = _snapshot()
     target = snapshot["aliases"].get(code, code)
-    return calendar_from_dict(
+    calendar = calendar_from_dict(
         code, snapshot["venues"][target], source=snapshot["source"]
     )
+    extension = _extensions().get(target)
+    if extension is not None:
+        through = date.fromisoformat(extension["through"])
+        # A regenerated snapshot that already covers these dates is the
+        # authority; a unit test fails until the stale entry is removed.
+        if through > calendar.last_date:
+            calendar = calendar.extended_through(
+                through,
+                closed=[date.fromisoformat(d) for d in extension["closed"]],
+                source=extension["source"],
+            )
+    return calendar
 
 
 def available_calendars() -> list[str]:
