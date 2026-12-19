@@ -36,7 +36,8 @@ An earlier, uncommitted set of 88 mutants is retired; the committed catalogue re
 - A FIX SequenceReset-GapFill over a report the venue no longer holds is not visible when it arrives. The next report on that order whose CumQty differs from the fills received, below for a lost bust or correction and above for a lost fill, halts through the quarantine and ends in a `FILL_MISMATCH` break. With no later report, only reconciliation of an open order can catch it.
 - XBOM and XSHG data, and the aliases XNSE and XSHE, ends on 2026-12-31, and orders on those venues are then refused unless they rest for later.
   The newest exchange_calendars (4.13.4, checked 2026-12-19) still ends there, and neither NSE/BSE nor SSE had published its 2027 list by then; an operator extends a venue from its own holiday circular with `TradingCalendar.extended_through`, as docs/OPERATIONS.md describes.
-- XSES runs through 2027-12-31 from a bundled extension (`calendars/data/extensions.json`) built from Singapore's gazetted 2027 public holidays. Like the snapshot's earlier XSES years, it models no half days on the eves of Chinese New Year, Christmas, or New Year.
+- XSES runs through 2027-12-31 from a bundled extension (`calendars/data/extensions.json`) built from Singapore's gazetted 2027 public holidays.
+  Like the snapshot's earlier XSES years, it models no half days on the eves of Chinese New Year, Christmas, or New Year.
 - XKRX opens and closes an hour late on the college entrance exam day, and the source lists those days only through 2025-11-13.
   The 2026 exam day and later ones read as regular 09:00 to 15:30 sessions until the source lists them; an operator can set the hours with `TradingCalendar.with_hours`.
 - The source can add a closure after the fact: exchange_calendars 4.13.3 added the HKEX typhoon and rainstorm closures of 2023-09-01 and 2023-09-08, and releases before it showed those days as sessions.
