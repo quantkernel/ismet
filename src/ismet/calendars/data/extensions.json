@@ -1,5 +1,5 @@
 {
-  "note": "Venue holiday lists published before exchange_calendars carries them. Each entry extends the snapshot venue (and its aliases) through `through`, closing exactly the weekdays in `closed`, applied with TradingCalendar.extended_through. Remove an entry once a regenerated snapshot covers its dates; a unit test fails until then.",
+  "note": "Venue holiday lists published before exchange_calendars carries them. Each entry extends the snapshot venue (and its aliases) through `through`, closing exactly the weekdays in `closed`, applied with TradingCalendar.extended_through. Dates a regenerated snapshot covers keep the snapshot's data: trim the closures it covers, and remove the entry once it reaches `through`; a unit test fails until then.",
   "venues": {
     "XSES": {
       "through": "2027-12-31",

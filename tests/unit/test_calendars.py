@@ -11,6 +11,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from ismet import calendars
 from ismet.calendars import (
     AlwaysOpenCalendar,
     MarketPhase,
@@ -407,11 +408,11 @@ def test_sgx_2027_is_bundled_from_the_gazetted_holidays() -> None:
     closed = [d for d in weekdays if not xses.is_session(d)]
     assert closed == SGX_2027_WEEKDAY_HOLIDAYS
     assert not any(xses.is_session(d) for d in year if d.weekday() >= 5)
-    # The snapshot's regular hours carry on, eves included, as in earlier years.
-    eve = xses.session(date(2027, 12, 31))
-    assert eve is not None
-    assert eve.open.astimezone(xses.tz).time() == time(9, 0)
-    assert eve.close.astimezone(xses.tz).time() == time(17, 0)
+    # SGX's published regular session, on an ordinary weekday that is no eve.
+    ordinary = xses.session(date(2027, 6, 16))
+    assert ordinary is not None
+    assert ordinary.open.astimezone(xses.tz).time() == time(9, 0)
+    assert ordinary.close.astimezone(xses.tz).time() == time(17, 0)
     assert "Ministry of Manpower" in xses.source
     with pytest.raises(CalendarOutOfRange):
         xses.is_session(date(2028, 1, 3))
@@ -427,4 +428,32 @@ def test_every_bundled_extension_still_reaches_past_its_snapshot() -> None:
         through = date.fromisoformat(entry["through"])
         covered = date.fromisoformat(snapshot["venues"][venue]["last"])
         assert through > covered, f"{venue}: the snapshot covers {through}; remove it"
+        stale = [d for d in entry["closed"] if date.fromisoformat(d) <= covered]
+        assert not stale, f"{venue}: the snapshot covers {stale}; trim them"
         assert get_calendar(venue).last_date == through
+
+
+def test_a_snapshot_covering_part_of_an_extension_keeps_its_own_dates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # XNYS's snapshot ends 2027-11-19. NYSE's published 2027 holidays after it
+    # are Thanksgiving (25 November) and Christmas observed (Friday 24 December).
+    # Thursday 18 November is covered by the snapshot as a session, and an
+    # entry that also names it must not override the snapshot.
+    entry = {
+        "through": "2027-12-31",
+        "closed": ["2027-11-18", "2027-11-25", "2027-12-24"],
+        "source": "NYSE 2027 holiday list",
+    }
+    monkeypatch.setattr(calendars, "_extensions", lambda: {"XNYS": entry})
+    calendars._bundled.cache_clear()
+    try:
+        xnys = get_calendar("XNYS")
+        assert XNYS.last_date == date(2027, 11, 19)
+        assert xnys.last_date == date(2027, 12, 31)
+        assert xnys.is_session(date(2027, 11, 18))
+        assert not xnys.is_session(date(2027, 11, 25))
+        assert not xnys.is_session(date(2027, 12, 24))
+        assert xnys.is_session(date(2027, 11, 26))
+    finally:
+        calendars._bundled.cache_clear()

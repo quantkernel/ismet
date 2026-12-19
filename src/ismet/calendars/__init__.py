@@ -476,12 +476,14 @@ def _bundled(code: str) -> TradingCalendar:
     extension = _extensions().get(target)
     if extension is not None:
         through = date.fromisoformat(extension["through"])
-        # A regenerated snapshot that already covers these dates is the
-        # authority; a unit test fails until the stale entry is removed.
-        if through > calendar.last_date:
+        covered = calendar.last_date
+        # The snapshot is the authority for every date it covers; the entry
+        # supplies only the rest, and a unit test fails until it is trimmed.
+        if through > covered:
+            closed = (date.fromisoformat(d) for d in extension["closed"])
             calendar = calendar.extended_through(
                 through,
-                closed=[date.fromisoformat(d) for d in extension["closed"]],
+                closed=[d for d in closed if d > covered],
                 source=extension["source"],
             )
     return calendar

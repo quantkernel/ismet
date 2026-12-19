@@ -195,7 +195,9 @@ An alias such as `XNSE` for `XBOM` is its own calendar, so extend and register e
 
 Once a venue publishes its list, it can ship to every user by adding an entry to `src/ismet/calendars/data/extensions.json` (`through`, every weekday in `closed`, and `source`).
 The bundled loader applies it with `extended_through`, so the same checks hold, and an alias inherits its target's entry.
-`scripts/update_calendars.py` never touches that file; when a regenerated snapshot covers an entry's dates, a unit test fails until the entry is removed, so the source's data always wins.
+`scripts/update_calendars.py` never touches that file.
+When a regenerated snapshot covers some of an entry's dates, the loader keeps the snapshot for those dates and applies the entry only after them, so the source's data always wins.
+A unit test then fails until the covered closures are trimmed, or the whole entry is removed once the snapshot reaches its `through`.
 
 ## FIX sessions
 
