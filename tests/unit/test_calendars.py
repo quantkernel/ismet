@@ -11,6 +11,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from ismet import calendars
 from ismet.calendars import (
     AlwaysOpenCalendar,
     MarketPhase,
@@ -381,3 +382,78 @@ def test_an_extension_refuses_what_it_cannot_honour(
 ) -> None:
     with pytest.raises(ValidationError, match=named):
         XBOM.extended_through(last, closed=closed, source=source)
+
+
+# Singapore's 2027 public holidays as the Ministry of Manpower gazetted them
+# (press release 2026-06-18): every weekday holiday, with Monday 8 February
+# standing in for Chinese New Year's Sunday. Labour Day (1 May) and Christmas
+# (25 December) fall on Saturdays and close nothing extra.
+SGX_2027_WEEKDAY_HOLIDAYS = [
+    date(2027, 1, 1),
+    date(2027, 2, 8),
+    date(2027, 3, 10),
+    date(2027, 3, 26),
+    date(2027, 5, 17),
+    date(2027, 5, 20),
+    date(2027, 8, 9),
+    date(2027, 10, 28),
+]
+
+
+def test_sgx_2027_is_bundled_from_the_gazetted_holidays() -> None:
+    xses = get_calendar("XSES")
+    assert xses.last_date == date(2027, 12, 31)
+    year = [date(2027, 1, 1) + timedelta(days=n) for n in range(365)]
+    weekdays = [d for d in year if d.weekday() < 5]
+    closed = [d for d in weekdays if not xses.is_session(d)]
+    assert closed == SGX_2027_WEEKDAY_HOLIDAYS
+    assert not any(xses.is_session(d) for d in year if d.weekday() >= 5)
+    # SGX's published regular session, on an ordinary weekday that is no eve.
+    ordinary = xses.session(date(2027, 6, 16))
+    assert ordinary is not None
+    assert ordinary.open.astimezone(xses.tz).time() == time(9, 0)
+    assert ordinary.close.astimezone(xses.tz).time() == time(17, 0)
+    assert "Ministry of Manpower" in xses.source
+    with pytest.raises(CalendarOutOfRange):
+        xses.is_session(date(2028, 1, 3))
+
+
+def test_every_bundled_extension_still_reaches_past_its_snapshot() -> None:
+    """Once a regenerated snapshot covers an extension's dates, remove the entry."""
+    data = Path(__file__).resolve().parents[2] / "src" / "ismet" / "calendars" / "data"
+    snapshot = json.loads((data / "calendars.json").read_text(encoding="utf-8"))
+    extensions = json.loads((data / "extensions.json").read_text(encoding="utf-8"))
+    for venue, entry in extensions["venues"].items():
+        assert venue in snapshot["venues"], f"{venue} is not a snapshot venue"
+        through = date.fromisoformat(entry["through"])
+        covered = date.fromisoformat(snapshot["venues"][venue]["last"])
+        assert through > covered, f"{venue}: the snapshot covers {through}; remove it"
+        stale = [d for d in entry["closed"] if date.fromisoformat(d) <= covered]
+        assert not stale, f"{venue}: the snapshot covers {stale}; trim them"
+        assert get_calendar(venue).last_date == through
+
+
+def test_a_snapshot_covering_part_of_an_extension_keeps_its_own_dates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # XNYS's snapshot ends 2027-11-19. NYSE's published 2027 holidays after it
+    # are Thanksgiving (25 November) and Christmas observed (Friday 24 December).
+    # Thursday 18 November is covered by the snapshot as a session, and an
+    # entry that also names it must not override the snapshot.
+    entry = {
+        "through": "2027-12-31",
+        "closed": ["2027-11-18", "2027-11-25", "2027-12-24"],
+        "source": "NYSE 2027 holiday list",
+    }
+    monkeypatch.setattr(calendars, "_extensions", lambda: {"XNYS": entry})
+    calendars._bundled.cache_clear()
+    try:
+        xnys = get_calendar("XNYS")
+        assert XNYS.last_date == date(2027, 11, 19)
+        assert xnys.last_date == date(2027, 12, 31)
+        assert xnys.is_session(date(2027, 11, 18))
+        assert not xnys.is_session(date(2027, 11, 25))
+        assert not xnys.is_session(date(2027, 12, 24))
+        assert xnys.is_session(date(2027, 11, 26))
+    finally:
+        calendars._bundled.cache_clear()

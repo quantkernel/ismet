@@ -1,0 +1,19 @@
+{
+  "note": "Venue holiday lists published before exchange_calendars carries them. Each entry extends the snapshot venue (and its aliases) through `through`, closing exactly the weekdays in `closed`, applied with TradingCalendar.extended_through. Dates a regenerated snapshot covers keep the snapshot's data: trim the closures it covers, and remove the entry once it reaches `through`; a unit test fails until then.",
+  "venues": {
+    "XSES": {
+      "through": "2027-12-31",
+      "closed": [
+        "2027-01-01",
+        "2027-02-08",
+        "2027-03-10",
+        "2027-03-26",
+        "2027-05-17",
+        "2027-05-20",
+        "2027-08-09",
+        "2027-10-28"
+      ],
+      "source": "Singapore public holidays for 2027, Ministry of Manpower press release of 2026-06-18 (https://www.mom.gov.sg/newsroom/press-releases/2026/0618-public-holidays-for-2027): weekday holidays only; Chinese New Year falls on Sat 6 and Sun 7 February with Mon 8 February a public holiday, and Labour Day and Christmas Day fall on Saturdays"
+    }
+  }
+}

@@ -185,7 +185,8 @@ Bundled: XNYS, XNAS, XNSE, XBOM, XLON, XTKS, XJPX, XHKG, XSHG, XSHE, XETR, XFRA,
 Data comes from `exchange_calendars`, and CI checks each source venue session by session.
 XNSE, XNAS, XJPX, and XSHE are stated aliases of XBOM, XNYS, XTKS, and XSHG, so that proof does not reach them.
 A registered closure lasts for the running process, so apply it at startup in each one.
-**XNSE, XBOM, XSHG, XSHE, and XSES data ends on 2026-12-31**, because the source's lists end there.
+**XNSE, XBOM, XSHG, and XSHE data ends on 2026-12-31**, because the source's lists end there.
+XSES runs through 2027-12-31: its 2027 closures are bundled from Singapore's gazetted public holidays, in `calendars/data/extensions.json`, because the source has not published that year yet.
 Until a release covers later dates, extend a venue from its exchange's own holiday circular with `extended_through`, as [docs/OPERATIONS.md](docs/OPERATIONS.md) shows.
 Pre-open, auction, and extended sessions are not modelled.
 
