@@ -42,8 +42,10 @@ An earlier, uncommitted set of 88 mutants is retired; the committed catalogue re
   The 2026 exam day and later ones read as regular 09:00 to 15:30 sessions until the source lists them; an operator can set the hours with `TradingCalendar.with_hours`.
 - The source can add a closure after the fact: exchange_calendars 4.13.3 added the HKEX typhoon and rainstorm closures of 2023-09-01 and 2023-09-08, and releases before it showed those days as sessions.
   The weekly drift workflow catches such a change within a week of the release, and the snapshot is then regenerated.
-- The bundled calendars hold no weekend session for any venue, XBOM included: every venue's `extra` list is empty and no `special` date falls on a weekend.
-  A weekend session a venue really holds therefore reads as closed, and whether XBOM holds any has not been checked.
+- The only bundled weekend sessions are XBOM's (and so XNSE's) Saturdays of 2024-01-20 and 2025-02-01, which exchange_calendars 4.13.4 added.
+  The source still omits others that the press reported for BSE and NSE: 2020-02-01, 2024-03-02, 2024-05-18, and Sunday 2026-02-01.
+  They read as closed here. Their hours have not been checked against exchange circulars, and 2024-05-18 was two short sessions, which one open and close cannot describe.
+  An operator can add a confirmed one with `TradingCalendar.with_hours`.
 - Conformance asks for bars up to the close of the current minute, which contains the bar still forming, and fails a provider that returns it, but the Binance and Coinbase recordings were made before it asked that far.
   Their replayed runs stop the clock just inside the recorded minute, so the request matches the recording, and the forming bar there is one the recording already shows closed; neither adapter has been checked against a forming bar by conformance, only by its own adapter tests.
 - Conformance finds missing bars only for a provider declaring `bars_every_interval`, since many vendors omit intervals with no trades.
@@ -69,7 +71,7 @@ An earlier, uncommitted set of 88 mutants is retired; the committed catalogue re
 | Contract specs | Partial | Option and future terms are validated. Chains and continuous contracts are missing. |
 | Point-in-time security master | Built | `SecurityMaster` works but ships empty: no vendor feeds it yet. |
 | Corporate actions | Built | Split and dividend back-adjustment. A dividend needs the bar of the session before its ex-date, or an explicit `price_factor`. Rights, spin-offs, and mergers need an explicit factor. No vendor feeds it yet. |
-| Calendars | Built | 24 venues and 4 aliases, checked against the source (4.13.3 in CI, the newest weekly). The snapshot runs to 2027-11-19, a year past its generation. XNSE, XBOM, XSHG, XSHE data ends 2026-12-31; XSES runs to 2027-12-31 from a bundled extension of gazetted holidays; an operator can extend a venue from its published holiday list. Aliases are stated assumptions, and are not checked against the source. |
+| Calendars | Built | 24 venues and 4 aliases, checked against the source (4.13.4 in CI, the newest weekly). The snapshot runs to 2027-12-23, a year past its generation. XNSE, XBOM, XSHG, XSHE data ends 2026-12-31; XSES runs to 2027-12-31 from a bundled extension of gazetted holidays; an operator can extend a venue from its published holiday list. Aliases are stated assumptions, and are not checked against the source. |
 | Pre-open, auction, extended sessions | Missing | Regular hours and breaks only. |
 | Data quality monitor | Built | Not wired into streams by default; the caller runs it. |
 | Conformance v2 | Proven | Market data and trading suites. Tests prove the trading suite catches broken adapters, and the market data suite catches bars still forming and, for a provider declaring `bars_every_interval`, missing bars. |
