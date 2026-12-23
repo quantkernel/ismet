@@ -43,9 +43,11 @@ An earlier, uncommitted set of 88 mutants is retired; the committed catalogue re
 - The source can add a closure after the fact: exchange_calendars 4.13.3 added the HKEX typhoon and rainstorm closures of 2023-09-01 and 2023-09-08, and releases before it showed those days as sessions.
   The weekly drift workflow catches such a change within a week of the release, and the snapshot is then regenerated.
 - The only bundled weekend sessions are XBOM's (and so XNSE's) Saturdays of 2024-01-20 and 2025-02-01, which exchange_calendars 4.13.4 added.
-  The source still omits others that the press reported for BSE and NSE: 2020-02-01, 2024-03-02, 2024-05-18, and Sunday 2026-02-01.
-  They read as closed here. Their hours have not been checked against exchange circulars, and 2024-05-18 was two short sessions, which one open and close cannot describe.
+  The source still omits others that the press reported for BSE and NSE, including 2020-02-01, 2024-03-02, 2024-05-18, and Sunday 2026-02-01; they read as closed here.
+  That list is not exhaustive: Diwali Muhurat sessions that fell on a weekend, such as Sunday 2023-11-12, and earlier Budget-day sessions, such as Saturday 2015-02-28, are absent too.
+  None of their hours have been checked against exchange circulars.
   An operator can add a confirmed one with `TradingCalendar.with_hours`.
+  The press reported 2024-03-02 and 2024-05-18 as two short sessions each; for such a day, set the gap between them with `with_hours(..., break_start=, break_end=)`, or the calendar reads as open through it.
 - Conformance asks for bars up to the close of the current minute, which contains the bar still forming, and fails a provider that returns it, but the Binance and Coinbase recordings were made before it asked that far.
   Their replayed runs stop the clock just inside the recorded minute, so the request matches the recording, and the forming bar there is one the recording already shows closed; neither adapter has been checked against a forming bar by conformance, only by its own adapter tests.
 - Conformance finds missing bars only for a provider declaring `bars_every_interval`, since many vendors omit intervals with no trades.
