@@ -277,11 +277,11 @@ def test_every_entry_point_refuses_dates_outside_the_data(call) -> None:  # type
 
 
 def test_the_first_and_last_covered_dates_are_answered() -> None:
-    """The snapshot runs from NYSE's session of 2007-01-03 to that of 2027-11-19."""
-    assert (XNYS.first_date, XNYS.last_date) == (date(2007, 1, 3), date(2027, 11, 19))
+    """The snapshot runs from NYSE's session of 2007-01-03 to that of 2027-12-23."""
+    assert (XNYS.first_date, XNYS.last_date) == (date(2007, 1, 3), date(2027, 12, 23))
     assert XNYS.is_session(XNYS.first_date) and XNYS.is_session(XNYS.last_date)
     assert [s.date for s in XNYS.sessions(XNYS.last_date, XNYS.last_date)] == [
-        date(2027, 11, 19)
+        date(2027, 12, 23)
     ]
 
 
@@ -305,20 +305,43 @@ def test_session_lookup_uses_the_venue_date_not_the_utc_date() -> None:
     assert sydney.local_date(during) == date(2025, 1, 6)
 
 
-def test_no_bundled_venue_has_a_weekend_session_and_the_gap_matrix_agrees() -> None:
-    root = Path(__file__).parents[2]
-    data = json.loads(
-        (root / "src/ismet/calendars/data/calendars.json").read_text(encoding="utf-8")
+@pytest.mark.parametrize("venue", ["XBOM", "XNSE"])
+@pytest.mark.parametrize("saturday", [date(2024, 1, 20), date(2025, 2, 1)])
+def test_indian_saturday_sessions_are_open_for_regular_hours(
+    venue: str, saturday: date
+) -> None:
+    """BSE and NSE traded 09:15 to 15:30 IST, which is 03:45 to 10:00 UTC."""
+    calendar = get_calendar(venue)
+    session = calendar.session(saturday)
+    assert session is not None
+    opened = datetime(
+        saturday.year, saturday.month, saturday.day, 3, 45, tzinfo=timezone.utc
     )
-    for venue, body in data["venues"].items():
-        assert body["extra"] == [], venue
-        weekend = [
-            day for day in body["special"] if date.fromisoformat(day).weekday() >= 5
-        ]
-        assert weekend == [], venue
-    matrix = (root / "docs/GAP_MATRIX.md").read_text(encoding="utf-8")
-    assert "special weekend sessions are unconfirmed" not in matrix
-    assert "no weekend session" in matrix
+    assert session.open == opened
+    assert session.close == opened + timedelta(hours=6, minutes=15)
+    assert not session.early_close
+    assert calendar.is_open(opened + timedelta(hours=1))
+    assert calendar.next_session_date(saturday - timedelta(days=1)) == saturday
+    assert not calendar.is_session(saturday + timedelta(days=1))
+
+
+def test_only_the_known_weekend_sessions_are_bundled() -> None:
+    """A new one from the source needs a look, and a line in docs/GAP_MATRIX.md."""
+    data = json.loads(
+        (
+            Path(__file__).parents[2] / "src/ismet/calendars/data/calendars.json"
+        ).read_text(encoding="utf-8")
+    )
+    weekend = {
+        venue: sorted(
+            {*body["extra"]}
+            | {d for d in body["special"] if date.fromisoformat(d).weekday() >= 5}
+        )
+        for venue, body in data["venues"].items()
+    }
+    assert {venue: days for venue, days in weekend.items() if days} == {
+        "XBOM": ["2024-01-20", "2025-02-01"]
+    }
 
 
 # Extending a calendar past its snapshot from the venue's own holiday list. The
@@ -436,24 +459,23 @@ def test_every_bundled_extension_still_reaches_past_its_snapshot() -> None:
 def test_a_snapshot_covering_part_of_an_extension_keeps_its_own_dates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # XNYS's snapshot ends 2027-11-19. NYSE's published 2027 holidays after it
-    # are Thanksgiving (25 November) and Christmas observed (Friday 24 December).
-    # Thursday 18 November is covered by the snapshot as a session, and an
+    # XNYS's snapshot ends 2027-12-23. NYSE's one published 2027 holiday after it
+    # is Christmas observed (Friday 24 December).
+    # Wednesday 22 December is covered by the snapshot as a session, and an
     # entry that also names it must not override the snapshot.
     entry = {
         "through": "2027-12-31",
-        "closed": ["2027-11-18", "2027-11-25", "2027-12-24"],
+        "closed": ["2027-12-22", "2027-12-24"],
         "source": "NYSE 2027 holiday list",
     }
     monkeypatch.setattr(calendars, "_extensions", lambda: {"XNYS": entry})
     calendars._bundled.cache_clear()
     try:
         xnys = get_calendar("XNYS")
-        assert XNYS.last_date == date(2027, 11, 19)
+        assert XNYS.last_date == date(2027, 12, 23)
         assert xnys.last_date == date(2027, 12, 31)
-        assert xnys.is_session(date(2027, 11, 18))
-        assert not xnys.is_session(date(2027, 11, 25))
+        assert xnys.is_session(date(2027, 12, 22))
         assert not xnys.is_session(date(2027, 12, 24))
-        assert xnys.is_session(date(2027, 11, 26))
+        assert xnys.is_session(date(2027, 12, 27))
     finally:
         calendars._bundled.cache_clear()

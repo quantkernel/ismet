@@ -39,9 +39,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/shreejitverma/ismet"
-Issues = "https://github.com/shreejitverma/ismet/issues"
-Changelog = "https://github.com/shreejitverma/ismet/releases"
+Homepage = "https://github.com/quantkernel/ismet"
+Issues = "https://github.com/quantkernel/ismet/issues"
+Changelog = "https://github.com/quantkernel/ismet/releases"
 
 [project.scripts]
 ismet = "ismet.cli:main"
