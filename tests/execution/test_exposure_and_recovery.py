@@ -376,7 +376,7 @@ def held_send_start(
     reached, release = asyncio.Event(), asyncio.Event()
     real = oms._append
 
-    async def held(kind: RecordKind, payload: str, **kw: object):  # type: ignore[no-untyped-def]
+    async def held(kind, payload, **kw):  # type: ignore[no-untyped-def]
         starts_send = (
             kind is RecordKind.ORDER_EVENT
             and kw.get("client_order_id") == cid
@@ -385,7 +385,7 @@ def held_send_start(
         if starts_send:
             reached.set()
             await release.wait()
-        return await real(kind, payload, **kw)  # type: ignore[arg-type]
+        return await real(kind, payload, **kw)
 
     monkeypatch.setattr(oms, "_append", held)
     return reached, release
