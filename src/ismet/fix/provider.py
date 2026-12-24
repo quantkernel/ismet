@@ -43,6 +43,14 @@ What FIX does and does not offer, and how this provider handles each:
   report returns. A timeout or disconnect raises ``AmbiguousOutcome``. An order with no
   row in the store raises ``VenueError`` with code ``NO_LOCAL_RECORD``, and nothing is
   sent.
+- A reject settles only the kind of request it is about. An OrderCancelReject never
+  answers a new order, even under the order's own ClOrdID. A BusinessMessageReject
+  whose RefSeqNum is one this session sent answers exactly that request. Otherwise its
+  RefMsgType must say which kind of request BusinessRejectRefID names. One that gives
+  neither, or whose references contradict each other, is logged and settles nothing.
+  **Cost:** a venue that omits both when it refuses a new order leaves that order
+  waiting, so ``place_order`` raises ``AmbiguousOutcome`` at its timeout and
+  reconciliation settles it.
 - ``open_orders`` and ``fills_since``: FIX has no universal query for these, since
   OrderMassStatusRequest and TradeCaptureReportRequest are optional and venue-specific.
   Both answer from the durable local record of what this session sent and was told, so
@@ -410,6 +418,7 @@ _TYPE_OF: Mapping[_Kind, str] = {
     _Kind.REPLACE: "G",
     _Kind.STATUS: "H",
 }
+_KIND_OF: Mapping[str, _Kind] = {code: kind for kind, code in _TYPE_OF.items()}
 
 
 @dataclass(frozen=True)
@@ -1441,7 +1450,11 @@ class FixProvider(Provider):
         reason = self._peer_text(message) or "cancel or replace rejected by the venue"
         code = message.get(_TAG_CXL_REJ_REASON)
         pending = self._pending.get(wire_id)
-        if pending is not None and not pending.future.done():
+        if (
+            pending is not None
+            and pending.kind in (_Kind.CANCEL, _Kind.REPLACE)
+            and not pending.future.done()
+        ):
             pending.future.set_exception(VenueError(reason, code=code))
             return
         root = await self._resolve(wire_id, message.get(_TAG_ORIG_CLIENT_ORDER_ID))
@@ -1455,12 +1468,23 @@ class FixProvider(Provider):
 
     async def _on_business_reject(self, message: FixMessage) -> None:
         ref_id = message.get(_TAG_BUSINESS_REJECT_REF_ID)
-        seq_text = message.get(_TAG_REF_SEQ_NUM)
         reason_code = message.get(_TAG_BUSINESS_REJECT_REASON)
         text = self._peer_text(message) or "business message reject"
-        seq = _reference(seq_text)
-        pending = self._find_pending(ref_id, seq)
         code = f"BUSINESS_{reason_code}"
+        seq = _reference(message.get(_TAG_REF_SEQ_NUM))
+        pending = None if seq is None else self._pending_by_seq.get(seq)
+        sent = None if seq is None else self._sent.get(seq)
+        numbered = pending or sent
+        ref_type = message.get(_TAG_REF_MSG_TYPE)
+        if ref_type:
+            kind = _KIND_OF.get(ref_type)
+        else:
+            kind = None if numbered is None else numbered.kind
+        if kind is None or (numbered is not None and numbered.kind is not kind):
+            self._log_unmatched_reject(ref_id, text, code)
+            return
+        if numbered is None:
+            pending = self._find_pending(ref_id, kind)
         if pending is not None and pending.kind is _Kind.STATUS:
             if reason_code == _UNKNOWN_ID_BUSINESS_REASON:
                 async with self._records_lock:
@@ -1470,29 +1494,34 @@ class FixProvider(Provider):
             elif not pending.future.done():
                 pending.future.set_exception(VenueError(text, code=code))
             return
-        sent = None if seq is None else self._sent.get(seq)
         if pending is not None:
             sent = _Sent(pending.kind, pending.client_order_id, pending.wire_id)
         elif sent is None:
             root = await self._resolve(ref_id)
-            kind = {"D": _Kind.NEW, "F": _Kind.CANCEL, "G": _Kind.REPLACE}.get(
-                message.get(_TAG_REF_MSG_TYPE) or ""
-            )
-            if root is None or kind is None:
-                logger.error("FIX BusinessMessageReject matches no request: %s", text)
+            if root is None or kind is _Kind.STATUS:
+                self._log_unmatched_reject(ref_id, text, code)
                 return
             sent = _Sent(kind, root, ref_id or root)
         await self._reject_sent(pending, sent, text, code)
 
-    def _find_pending(self, ref_id: str | None, seq: int | None) -> _Pending | None:
-        if seq is not None and seq in self._pending_by_seq:
-            return self._pending_by_seq[seq]
+    def _log_unmatched_reject(self, ref_id: str | None, text: str, code: str) -> None:
+        logger.error(
+            "FIX BusinessMessageReject for %r matches no request: %s (%s)",
+            self._session.scrub(ref_id or ""),
+            text,
+            code,
+        )
+
+    def _find_pending(self, ref_id: str | None, kind: _Kind) -> _Pending | None:
+        """The waiting request of ``kind`` that a reject names by id.
+
+        An id alone is not enough: a new order and a status query on it share one.
+        """
         if ref_id is None:
             return None
-        found = self._pending.get(ref_id)
-        if found is not None:
-            return found
-        return next((p for p in self._pending.values() if p.wire_id == ref_id), None)
+        waiting = [p for p in self._pending.values() if p.kind is kind]
+        by_key = next((p for p in waiting if p.key == ref_id), None)
+        return by_key or next((p for p in waiting if p.wire_id == ref_id), None)
 
     async def _reject_sent(
         self, pending: _Pending | None, sent: _Sent, reason: str, code: str | None
@@ -1791,7 +1820,7 @@ class FixProvider(Provider):
                 (_TAG_ORIG_CLIENT_ORDER_ID, record.wire_id),
                 (_TAG_CLIENT_ORDER_ID, wire_id),
             ]
-            if record.venue_order_id is not None:
+            if record.venue_order_id:  # a row from an earlier release can hold ""
                 fields.append((_TAG_ORDER_ID, record.venue_order_id))
             if record.account is not None:
                 fields.append((_TAG_ACCOUNT, record.account))
@@ -1821,7 +1850,7 @@ class FixProvider(Provider):
                 (_TAG_ORIG_CLIENT_ORDER_ID, record.wire_id),
                 (_TAG_CLIENT_ORDER_ID, wire_id),
             ]
-            if record.venue_order_id is not None:
+            if record.venue_order_id:  # a row from an earlier release can hold ""
                 fields.append((_TAG_ORDER_ID, record.venue_order_id))
             fields.extend(
                 self._order_terms(
@@ -1985,8 +2014,8 @@ def _epoch_us(moment: datetime) -> int:
 
 
 def _venue_order_id(value: str | None) -> str | None:
-    """OrderID, or ``None`` for the literal "NONE" FIX uses when there is none."""
-    return None if value in (None, "NONE") else value
+    """OrderID, or ``None`` if it is blank or the literal "NONE" FIX uses for none."""
+    return None if value in (None, "", "NONE") else value
 
 
 __all__ = ["FixDialect", "FixProvider", "ReportQuarantinedError"]
