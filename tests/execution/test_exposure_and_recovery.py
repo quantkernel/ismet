@@ -369,6 +369,66 @@ async def test_a_conclusion_is_dropped_when_a_fill_lands_while_it_is_written(
     assert not [e for e in events_of(oms._journal) if isinstance(e, Restated)]
 
 
+def held_send_start(
+    oms: OrderManager, monkeypatch: pytest.MonkeyPatch, cid: str
+) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold ``cid`` between its intent and the record that its send has started."""
+    reached, release = asyncio.Event(), asyncio.Event()
+    real = oms._append
+
+    async def held(kind: RecordKind, payload: str, **kw: object):  # type: ignore[no-untyped-def]
+        starts_send = (
+            kind is RecordKind.ORDER_EVENT
+            and kw.get("client_order_id") == cid
+            and json.loads(payload)["kind"] == "send_started"
+        )
+        if starts_send:
+            reached.set()
+            await release.wait()
+        return await real(kind, payload, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(oms, "_append", held)
+    return reached, release
+
+
+async def test_a_send_that_returns_while_an_earlier_order_is_queried_is_not_never_sent(
+    oms: OrderManager, venue: SimVenue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass lists RS2 before its send starts, and reaches it after the venue has it.
+
+    Each step is released by hand, so the order of events does not depend on timing.
+    """
+    await venue.drain()
+    await oms.submit(order("RS1", price="9.50"))
+    await venue.drain()
+    send_reached, send_may_start = held_send_start(oms, monkeypatch, "RS2")
+    asked, answer = asyncio.Event(), asyncio.Event()
+    status = venue.order_status
+
+    async def held_status(client_order_id: str, symbol: Symbol):  # type: ignore[no-untyped-def]
+        if client_order_id == "RS1":
+            asked.set()
+            await answer.wait()
+        return await status(client_order_id, symbol)
+
+    monkeypatch.setattr(venue, "order_status", held_status)
+    sending = asyncio.create_task(oms.submit(order("RS2", price="9.50")))
+    await asyncio.wait_for(send_reached.wait(), 5)
+    assert oms.order("RS2").status is S.PENDING_SUBMIT
+    checking = asyncio.create_task(oms.reconcile())
+    await asyncio.wait_for(asked.wait(), 5)
+    send_may_start.set()
+    assert (await asyncio.wait_for(sending, 5)).status is S.ACCEPTED
+    answer.set()
+    report = await asyncio.wait_for(checking, 5)
+    state = oms.order("RS2")
+    assert (state.status, state.reject_code) == (S.ACCEPTED, None)
+    assert venue._orders["RS2"].status is S.ACCEPTED
+    assert not report.breaks and "RS2" not in report.resolved
+    assert not report.complete  # RS2 was not compared with the venue in this pass
+    assert (await oms.reconcile()).clean and not oms.kill_state.engaged
+
+
 async def test_a_fill_landing_during_the_fill_query_is_not_a_mismatch(
     oms: OrderManager, venue: SimVenue
 ) -> None:
