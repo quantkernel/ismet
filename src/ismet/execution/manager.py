@@ -1385,7 +1385,9 @@ class OrderManager:
             )
         )
 
-    async def _never_sent(self, cid: str) -> OrderState:
+    async def _never_sent(
+        self, cid: str, *, only_if: OrderState | None = None
+    ) -> OrderState:
         return await self._record(
             Rejected(
                 client_order_id=cid,
@@ -1393,7 +1395,8 @@ class OrderManager:
                 origin=EventOrigin.RECONCILE,
                 reason="the send never started; never sent",
                 code="NEVER_SENT",
-            )
+            ),
+            only_if=only_if,
         )
 
     async def _rejected(self, cid: str, reason: str, code: str | None) -> OrderState:
@@ -1930,8 +1933,14 @@ class OrderManager:
     async def _reconcile_order(self, state: OrderState, report: ReconReport) -> None:
         cid = state.client_order_id
         if state.status is OrderStatus.PENDING_SUBMIT:
-            await self._never_sent(cid)  # nothing went out, so the venue cannot help
-            report.resolved.append(cid)
+            # Nothing went out, so the venue cannot help. The caller listed this state
+            # before waiting on earlier orders, though, and a send in flight then may
+            # have returned since: only an order still in that state was never sent.
+            closed = await self._never_sent(cid, only_if=state)
+            if closed.reject_code == "NEVER_SENT":
+                report.resolved.append(cid)
+            else:
+                report.complete = False  # it moved: the next pass judges it
             return
         snapshot = await self._venue_status(cid, state.request.symbol)
         if self._orders[cid] is not state:

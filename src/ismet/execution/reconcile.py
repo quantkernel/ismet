@@ -46,9 +46,10 @@ class ReconReport:
     """One reconciliation pass.
 
     ``resolved`` lists client order ids whose state changed to match the venue.
-    ``complete`` is false if any query failed, so a clean ``breaks`` list is not
-    proof of agreement unless ``complete`` is true. ``positions_verified`` is false
-    when positions could not be compared, for example on a venue with no account API,
+    ``complete`` is false if any query failed, or if something was unsettled and
+    left for a later pass to judge, so a clean ``breaks`` list is not proof of
+    agreement unless ``complete`` is true. ``positions_verified`` is false when
+    positions could not be compared, for example on a venue with no account API,
     which leaves a real class of error undetectable by this pass.
     """
 

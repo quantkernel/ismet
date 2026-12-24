@@ -19,18 +19,29 @@ ISMET has never placed an order at a real broker, so it is not production-ready.
 ## Evidence behind "Proven"
 
 - Crash safety: tests in `tests/execution/test_sigkill.py` deliver real `SIGKILL` at each send step and at random moments, and a matrix of simulated crashes covers network faults.
-- Tests that catch regressions: 58 hand-written mutants of the safety-critical code in `mutation/mutants.toml`, covering the order manager, kill switch, journal, order state, pre-trade risk, HTTP retry rules, the FIX session and provider, cancellation, decimal arithmetic, and the bar checks of the conformance suite.
-  All 58 were killed on 2026-11-10 by `uv run --python 3.10 --extra dev python scripts/mutation_check.py`, which takes about 4 minutes.
+- Tests that catch regressions: 59 hand-written mutants of the safety-critical code in `mutation/mutants.toml`, covering the order manager, kill switch, journal, order state, pre-trade risk, HTTP retry rules, the FIX session and provider, cancellation, decimal arithmetic, and the bar checks of the conformance suite.
+  All 59 were killed on 2026-12-23 by `uv run --python 3.10 --extra dev python scripts/mutation_check.py`, which takes about 6 minutes.
   On Python 3.12 or later one mutant, of a workaround only older interpreters need, does not apply and is reported as such.
   Five first survived, and four new tests now kill them.
+  The 59th came with the fix for a reconciliation race that the other 58 did not cover: a pass closed as never sent an order whose send had returned after the pass listed it, and reconciliation then reported it as an orphan and engaged the kill switch.
+  The test that kills it releases the send and the venue's answer by hand, so it does not depend on timing.
   A weekly CI workflow repeats the run, and passed with the 54 mutants then committed on 2026-11-09; a unit test fails when a refactor stops a mutant from applying.
 - Independent review: three fresh-context reviews reproduced about 100 defects in the first version of the core, each fixed with a regression test. A later review covered `ismet.fix`, the adapters, and the rest of the change, by reading and tracing, and its findings were fixed in the same change with regression tests. No second review has judged those fixes.
 
-Mutants are hand-picked, so "58 of 58" says the listed risks are covered, not that all behaviour is.
+Mutants are hand-picked, so "59 of 59" says the listed risks are covered, not that all behaviour is.
 An earlier, uncommitted set of 88 mutants is retired; the committed catalogue replaces it and anyone can rerun it.
 
 ## Known limits
 
+- Reconciliation can report a fill mismatch that does not exist.
+  If the venue's fill query lags its status query, and the stream delivers the missing fill while the pass asks for the status a second time, the pass still reports `fill_mismatch`, although ismet and the venue then agree: the detail reads like `ismet has 50 filled, venue reports 50`.
+  This fails closed, and new orders stop until an operator releases the halt.
+  Reproduced on 2026-12-23 by a test that is not in the suite; not fixed.
+- A reconciliation pass can restate an order from an answer older than a fill, and still report itself clean.
+  If the venue holds other terms than ismet does, and a stream fill lands before the pass records them, that record is dropped but the pass carries on with what it read earlier.
+  In the reproduction a partially filled order went back to `ACCEPTED` with its fill kept, and kept its quantity of 100 while the venue held 80, in a pass that was complete with no breaks.
+  The next pass corrected both.
+  Reproduced on 2026-12-23 by a test that is not in the suite; not fixed.
 - A lost FIX 150=G before a crash can cause a false overfill halt on restart: the first reconciliation runs before the stream replays busts, so it books the corrected fill while the old one still counts. This fails closed, and clears after an operator release.
 - The first FIX sequence reset of a session period makes the prior period's messages unrequestable. With an order working and a previous connection that did not end with a clean Logout exchange, the reset halts through the quarantine until an operator releases it. After a clean Logout, a report the venue sent while we were logged out is caught only by the reconciliation CumQty comparison on an open order.
 - A FIX SequenceReset-GapFill over a report the venue no longer holds is not visible when it arrives. The next report on that order whose CumQty differs from the fills received, below for a lost bust or correction and above for a lost fill, halts through the quarantine and ends in a `FILL_MISMATCH` break. With no later report, only reconciliation of an open order can catch it.
@@ -101,7 +112,7 @@ An earlier, uncommitted set of 88 mutants is retired; the committed catalogue re
 | Pre-trade risk | Proven | Fails closed. Locates are a caller-supplied hook. |
 | Kill switch | Proven | Across processes. Limit: if the journal is down when it is engaged and the process then stops, the engagement is lost, and this is logged at critical level. |
 | Simulated venue | Built | Faults modelled on broker behaviour from general knowledge, not validated against any broker. |
-| Reconciliation | Proven | Orders, fills including closed orders, positions. The sweep window is durable. |
+| Reconciliation | Proven | Orders, fills including closed orders, positions. The sweep window is durable. Two races with the execution stream are open and listed under Known limits: a false fill mismatch, and a stale restatement in a pass that reports itself clean. |
 | Gross exposure | Built | Current marks refreshed per order, never cost basis. Fails closed across currencies, since no rate table exists. |
 | Brackets, OCO, multi-leg | Missing | Not in the brief's P3 scope, listed for honesty. |
 | Client-side order emulation | Missing | Deliberately absent. |
