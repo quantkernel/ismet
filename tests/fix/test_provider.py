@@ -1327,6 +1327,292 @@ class TestDoneForDay:
         await stream.close()
 
 
+async def _send_with_blanks(
+    acceptor: FixAcceptor, msg_type: str, fields: list[tuple[int, str]]
+) -> None:
+    """Send fields that may be empty, which the codec refuses to frame."""
+    seq = acceptor.next_out
+    acceptor.next_out += 1
+    header = f"35={msg_type}|49=VENUE|56=CLIENT|34={seq}|52={_now_text()}|"
+    body = header + "".join(f"{tag}={value}|" for tag, value in fields)
+    head = f"8=FIX.4.4|9={len(body)}|{body}".replace("|", "\x01").encode()
+    await acceptor.write(head + f"10={sum(head) % 256:03d}\x01".encode())
+
+
+class TestABlankOrderId:
+    """FIX has no empty value, so a blank OrderID(37) names nothing."""
+
+    async def _fill_with_a_blank_order_id(self, acceptor: FixAcceptor) -> None:
+        held = acceptor.orders["C1"]
+        held.filled, held.status = Decimal(40), "1"
+        fill = [(37, ""), (11, "C1"), (17, "X1"), (150, "F"), (39, "1"), (54, "1")]
+        fill += [(55, "ACME"), (32, "40"), (31, "10.25"), (14, "40")]
+        await _send_with_blanks(acceptor, "8", fill)
+
+    @pytest.mark.parametrize("change", ["cancel", "amend"])
+    async def test_a_blank_order_id_on_a_fill_keeps_the_known_one(
+        self, acceptor: FixAcceptor, make_provider: ProviderFactory, change: str
+    ) -> None:
+        provider = await make_provider()
+        stream = Stream(provider)
+        await provider.place_order(order())
+        await self._fill_with_a_blank_order_id(acceptor)
+        await eventually(lambda: bool(stream.of(Filled)))
+        assert stream.of(Filled)[0].fill.venue_order_id is None
+        assert [o.venue_order_id for o in await provider.open_orders()] == ["O1"]
+        if change == "cancel":
+            await provider.cancel_order("C1", ACME)
+            assert acceptor.of_type("F")[0].get(37) == "O1"
+        else:
+            await provider.amend_order("C1", ACME, limit_price=Decimal(11))
+            assert acceptor.of_type("G")[0].get(37) == "O1"
+        await stream.close()
+
+    async def test_a_blank_order_id_before_any_known_one_is_left_out_of_a_cancel(
+        self, acceptor: FixAcceptor, make_provider: ProviderFactory
+    ) -> None:
+        provider = await make_provider()
+        acceptor.faults.lose_ack = 1
+        task = asyncio.create_task(provider.place_order(order()))
+        await acceptor.wait_until(lambda: "C1" in acceptor.orders)
+        await self._fill_with_a_blank_order_id(acceptor)
+        assert (await task).venue_order_id == "NONE"
+        await provider.cancel_order("C1", ACME)
+        assert acceptor.of_type("F")[0].get(37) is None
+
+    @pytest.mark.parametrize("change", ["cancel", "amend"])
+    async def test_a_blank_order_id_already_in_the_store_does_not_block_a_change(
+        self, acceptor: FixAcceptor, make_provider: ProviderFactory, change: str
+    ) -> None:
+        """An earlier release stored the blank, and the order can still be live."""
+        store = MemoryFixStore()
+        provider = await make_provider(store=store)
+        await provider.place_order(order())
+        payload = store.get_order("C1")
+        assert payload is not None
+        assert '"venue_order_id":"O1"' in payload
+        store.put_order(
+            "C1", payload.replace('"venue_order_id":"O1"', '"venue_order_id":""')
+        )
+        if change == "cancel":
+            await provider.cancel_order("C1", ACME)
+            assert acceptor.of_type("F")[0].get(37) is None
+        else:
+            await provider.amend_order("C1", ACME, limit_price=Decimal(11))
+            assert acceptor.of_type("G")[0].get(37) is None
+
+
+class TestARejectOfAnotherRequestSparesTheWaitingOrder:
+    """The venue holds C1 and has not acknowledged it, and refuses something else."""
+
+    async def _waiting(
+        self, acceptor: FixAcceptor, provider: FixProvider
+    ) -> asyncio.Task[OrderAck]:
+        acceptor.faults.lose_ack = 1
+        task = asyncio.create_task(provider.place_order(order()))
+        await acceptor.wait_until(lambda: "C1" in acceptor.orders)
+        return task
+
+    async def _still_waiting_then_acknowledged(
+        self,
+        acceptor: FixAcceptor,
+        provider: FixProvider,
+        stream: Stream,
+        task: asyncio.Task[OrderAck],
+    ) -> None:
+        await eventually(lambda: provider.session.next_inbound == acceptor.next_out)
+        assert not task.done()
+        await acceptor.exec_report("C1", "0", "0")
+        assert (await task).venue_order_id == "O1"
+        assert stream.of(Rejected) == []
+
+    @pytest.mark.parametrize(
+        ("response_to", "event"), [("1", CancelRejected), ("2", ReplaceRejected)]
+    )
+    async def test_a_cancel_reject_carrying_the_orders_own_id(
+        self,
+        acceptor: FixAcceptor,
+        make_provider: ProviderFactory,
+        response_to: str,
+        event: type[Any],
+    ) -> None:
+        provider = await make_provider()
+        stream = Stream(provider)
+        task = await self._waiting(acceptor, provider)
+        await acceptor.send(
+            "9",
+            [
+                (37, "O1"),
+                (11, "C1"),
+                (41, "C1"),
+                (39, "0"),
+                (434, response_to),
+                (102, "3"),
+            ],
+        )
+        await self._still_waiting_then_acknowledged(acceptor, provider, stream, task)
+        assert [(e.client_order_id, e.code) for e in stream.of(event)] == [("C1", "3")]
+        await stream.close()
+
+    async def test_unanswered_after_a_cancel_reject_is_ambiguous(
+        self, acceptor: FixAcceptor, make_provider: ProviderFactory
+    ) -> None:
+        provider = await make_provider(ack_timeout=0.2)
+        task = await self._waiting(acceptor, provider)
+        await acceptor.send(
+            "9", [(37, "O1"), (11, "C1"), (41, "C1"), (39, "0"), (434, "1")]
+        )
+        with pytest.raises(AmbiguousOutcome):
+            await task
+
+    @pytest.mark.parametrize("ref_type", ["F", "G", "H"])
+    async def test_a_business_reject_whose_type_is_another_request(
+        self, acceptor: FixAcceptor, make_provider: ProviderFactory, ref_type: str
+    ) -> None:
+        provider = await make_provider()
+        stream = Stream(provider)
+        task = await self._waiting(acceptor, provider)
+        await acceptor.send("j", [(372, ref_type), (379, "C1"), (380, "3")])
+        await self._still_waiting_then_acknowledged(acceptor, provider, stream, task)
+        await stream.close()
+
+    async def test_a_business_reject_whose_type_contradicts_the_orders_number(
+        self, acceptor: FixAcceptor, make_provider: ProviderFactory
+    ) -> None:
+        provider = await make_provider()
+        stream = Stream(provider)
+        task = await self._waiting(acceptor, provider)
+        seq = acceptor.of_type("D")[0].require(34)
+        await acceptor.send("j", [(45, seq), (372, "H"), (379, "C1"), (380, "3")])
+        await self._still_waiting_then_acknowledged(acceptor, provider, stream, task)
+        await stream.close()
+
+    @pytest.mark.parametrize("ref_type", [None, "", "D"])
+    async def test_a_business_reject_whose_number_is_a_status_request(
+        self,
+        acceptor: FixAcceptor,
+        make_provider: ProviderFactory,
+        ref_type: str | None,
+    ) -> None:
+        """The query has stopped waiting, so only its number says what was refused."""
+        provider = await make_provider(query_timeout=0.05)
+        stream = Stream(provider)
+        task = await self._waiting(acceptor, provider)
+        acceptor.faults.ignore_status_requests = True
+        with pytest.raises(TransportError):
+            await provider.order_status("C1", ACME)
+        await acceptor.wait_until(lambda: bool(acceptor.of_type("H")))
+        seq = acceptor.of_type("H")[0].require(34)
+        reject = [(45, seq), (379, "C1"), (380, "3")]
+        if ref_type is not None:
+            reject.append((372, ref_type))
+        await _send_with_blanks(acceptor, "j", reject)
+        await self._still_waiting_then_acknowledged(acceptor, provider, stream, task)
+        await stream.close()
+
+    async def test_a_rejected_status_request_answers_its_own_query(
+        self, acceptor: FixAcceptor, make_provider: ProviderFactory
+    ) -> None:
+        provider = await make_provider()
+        stream = Stream(provider)
+        task = await self._waiting(acceptor, provider)
+        acceptor.faults.ignore_status_requests = True
+        query = asyncio.create_task(provider.order_status("C1", ACME))
+        await acceptor.wait_until(lambda: bool(acceptor.of_type("H")))
+        await acceptor.send("j", [(372, "H"), (379, "C1"), (380, "3")])
+        with pytest.raises(VenueError) as info:
+            await query
+        assert info.value.code == "BUSINESS_3"
+        await self._still_waiting_then_acknowledged(acceptor, provider, stream, task)
+        await stream.close()
+
+    @pytest.mark.parametrize("by_number", [True, False])
+    @pytest.mark.parametrize("ref_type", [None, "D"])
+    async def test_a_genuine_reject_of_the_order_still_fails_it(
+        self,
+        acceptor: FixAcceptor,
+        make_provider: ProviderFactory,
+        ref_type: str | None,
+        by_number: bool,
+    ) -> None:
+        """Also while a status query on the same order is waiting."""
+        provider = await make_provider()
+        stream = Stream(provider)
+        task = await self._waiting(acceptor, provider)
+        acceptor.faults.ignore_status_requests = True
+        query = asyncio.create_task(provider.order_status("C1", ACME))
+        await acceptor.wait_until(lambda: bool(acceptor.of_type("H")))
+        reject = [(379, "C1"), (380, "3")]
+        if by_number:
+            reject.append((45, acceptor.of_type("D")[0].require(34)))
+        if ref_type is not None:
+            reject.append((372, ref_type))
+        await acceptor.send("j", reject)
+        with pytest.raises(VenueError) as info:
+            await task
+        assert info.value.code == "BUSINESS_3"
+        await eventually(lambda: bool(stream.of(Rejected)))
+        assert not query.done()
+        await acceptor.exec_report("C1", "I", "8", status_reply=True)
+        assert (await query) is not None
+        await stream.close()
+
+    async def test_a_late_reject_of_the_order_does_not_answer_a_status_query(
+        self, acceptor: FixAcceptor, make_provider: ProviderFactory
+    ) -> None:
+        """Unknown ID about the order itself must not read as "no such order"."""
+        provider = await make_provider(ack_timeout=0.05)
+        stream = Stream(provider)
+        acceptor.faults.lose_ack = 1
+        with pytest.raises(AmbiguousOutcome):
+            await provider.place_order(order())
+        acceptor.faults.ignore_status_requests = True
+        query = asyncio.create_task(provider.order_status("C1", ACME))
+        await acceptor.wait_until(lambda: bool(acceptor.of_type("H")))
+        await acceptor.send("j", [(372, "D"), (379, "C1"), (380, "1")])
+        await eventually(lambda: bool(stream.of(Rejected)))
+        assert not query.done()
+        await acceptor.exec_report("C1", "I", "8", status_reply=True)
+        assert (await query) is not None
+        await stream.close()
+
+
+class TestARejectOfAnotherRequestSparesAWaitingReplace:
+    @pytest.mark.parametrize("ref_type", ["D", "F", "H"])
+    async def test_a_business_reject_whose_type_is_another_request(
+        self, acceptor: FixAcceptor, make_provider: ProviderFactory, ref_type: str
+    ) -> None:
+        provider = await make_provider()
+        await provider.place_order(order())
+        acceptor.faults.silent = True
+        task = asyncio.create_task(
+            provider.amend_order("C1", ACME, limit_price=Decimal(11))
+        )
+        await acceptor.wait_until(lambda: bool(acceptor.of_type("G")))
+        await acceptor.send("j", [(372, ref_type), (379, "C1~1"), (380, "3")])
+        await eventually(lambda: provider.session.next_inbound == acceptor.next_out)
+        assert not task.done()
+        await acceptor.exec_report("C1", "5", "0", wire_id="C1~1", orig="C1")
+        await task
+        acceptor.faults.silent = False
+
+    async def test_a_genuine_business_reject_still_fails_it(
+        self, acceptor: FixAcceptor, make_provider: ProviderFactory
+    ) -> None:
+        provider = await make_provider()
+        await provider.place_order(order())
+        acceptor.faults.silent = True
+        task = asyncio.create_task(
+            provider.amend_order("C1", ACME, limit_price=Decimal(11))
+        )
+        await acceptor.wait_until(lambda: bool(acceptor.of_type("G")))
+        await acceptor.send("j", [(372, "G"), (379, "C1~1"), (380, "3")])
+        with pytest.raises(VenueError) as info:
+            await task
+        assert info.value.code == "BUSINESS_3"
+        acceptor.faults.silent = False
+
+
 class TestSequenceResetForgetsWhatNumbersMeant:
     async def test_a_reject_of_a_reused_number_does_not_touch_the_old_order(
         self, acceptor: FixAcceptor, make_provider: ProviderFactory
