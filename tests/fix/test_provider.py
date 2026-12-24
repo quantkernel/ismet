@@ -1526,8 +1526,10 @@ class TestARejectOfAnotherRequestSparesTheWaitingOrder:
         await self._still_waiting_then_acknowledged(acceptor, provider, stream, task)
         await stream.close()
 
-    @pytest.mark.parametrize("by_number", [True, False])
-    @pytest.mark.parametrize("ref_type", [None, "D"])
+    @pytest.mark.parametrize(
+        ("ref_type", "by_number"),
+        [(None, True), ("", True), ("D", True), ("D", False)],
+    )
     async def test_a_genuine_reject_of_the_order_still_fails_it(
         self,
         acceptor: FixAcceptor,
@@ -1547,7 +1549,7 @@ class TestARejectOfAnotherRequestSparesTheWaitingOrder:
             reject.append((45, acceptor.of_type("D")[0].require(34)))
         if ref_type is not None:
             reject.append((372, ref_type))
-        await acceptor.send("j", reject)
+        await _send_with_blanks(acceptor, "j", reject)
         with pytest.raises(VenueError) as info:
             await task
         assert info.value.code == "BUSINESS_3"
@@ -1555,6 +1557,86 @@ class TestARejectOfAnotherRequestSparesTheWaitingOrder:
         assert not query.done()
         await acceptor.exec_report("C1", "I", "8", status_reply=True)
         assert (await query) is not None
+        await stream.close()
+
+    @pytest.mark.parametrize("query_timed_out", [False, True])
+    @pytest.mark.parametrize(
+        "references",
+        [
+            [],
+            [(372, "")],
+            [(372, "Z")],
+            [(45, "")],
+            [(45, "abc")],
+            [(45, "9999")],
+            [(45, "9999"), (372, "")],
+        ],
+        ids=str,
+    )
+    async def test_a_business_reject_that_does_not_say_what_it_refuses(
+        self,
+        acceptor: FixAcceptor,
+        make_provider: ProviderFactory,
+        caplog: pytest.LogCaptureFixture,
+        references: list[tuple[int, str]],
+        query_timed_out: bool,
+    ) -> None:
+        """C1 is the ClOrdID of the order and of the status query on it.
+
+        FIX has RefMsgType say which message was refused. With neither that nor the
+        number of a message we sent, the reject can be about either request, so it is
+        no evidence that the order is dead.
+        """
+        provider = await make_provider(query_timeout=0.05 if query_timed_out else 2.0)
+        stream = Stream(provider)
+        task = await self._waiting(acceptor, provider)
+        acceptor.faults.ignore_status_requests = True
+        query = asyncio.create_task(provider.order_status("C1", ACME))
+        await acceptor.wait_until(lambda: bool(acceptor.of_type("H")))
+        if query_timed_out:
+            with pytest.raises(TransportError):
+                await query
+        reject = [*references, (379, "C1"), (380, "3"), (58, "not supported")]
+        await _send_with_blanks(acceptor, "j", reject)
+        await eventually(lambda: provider.session.next_inbound == acceptor.next_out)
+        assert "'C1'" in caplog.text
+        assert "not supported (BUSINESS_3)" in caplog.text
+        if not query_timed_out:
+            assert not query.done()
+            await acceptor.exec_report("C1", "I", "0", status_reply=True)
+            assert (await query) is not None
+        await self._still_waiting_then_acknowledged(acceptor, provider, stream, task)
+        await stream.close()
+
+    async def test_unanswered_after_an_untyped_business_reject_is_ambiguous(
+        self, acceptor: FixAcceptor, make_provider: ProviderFactory
+    ) -> None:
+        provider = await make_provider(ack_timeout=0.2)
+        stream = Stream(provider)
+        task = await self._waiting(acceptor, provider)
+        await acceptor.send("j", [(379, "C1"), (380, "3")])
+        with pytest.raises(AmbiguousOutcome):
+            await task
+        assert stream.of(Rejected) == []
+        await stream.close()
+
+    async def test_a_reject_by_number_answers_only_that_request(
+        self, acceptor: FixAcceptor, make_provider: ProviderFactory
+    ) -> None:
+        """The refused order has stopped waiting, and the id names another one."""
+        provider = await make_provider(ack_timeout=0.5)
+        stream = Stream(provider)
+        acceptor.faults.lose_ack = 1
+        with pytest.raises(AmbiguousOutcome):
+            await provider.place_order(order("C0"))
+        task = await self._waiting(acceptor, provider)
+        seq = acceptor.of_type("D")[0].require(34)
+        await acceptor.send("j", [(45, seq), (372, "D"), (379, "C1"), (380, "3")])
+        await eventually(lambda: bool(stream.of(Rejected)))
+        assert [e.client_order_id for e in stream.of(Rejected)] == ["C0"]
+        assert not task.done()
+        await acceptor.exec_report("C1", "0", "0")
+        await task
         await stream.close()
 
     async def test_a_late_reject_of_the_order_does_not_answer_a_status_query(
@@ -1578,9 +1660,12 @@ class TestARejectOfAnotherRequestSparesTheWaitingOrder:
 
 
 class TestARejectOfAnotherRequestSparesAWaitingReplace:
-    @pytest.mark.parametrize("ref_type", ["D", "F", "H"])
-    async def test_a_business_reject_whose_type_is_another_request(
-        self, acceptor: FixAcceptor, make_provider: ProviderFactory, ref_type: str
+    @pytest.mark.parametrize("ref_type", [None, "D", "F", "H"])
+    async def test_a_business_reject_whose_type_is_not_a_replace(
+        self,
+        acceptor: FixAcceptor,
+        make_provider: ProviderFactory,
+        ref_type: str | None,
     ) -> None:
         provider = await make_provider()
         await provider.place_order(order())
@@ -1589,7 +1674,10 @@ class TestARejectOfAnotherRequestSparesAWaitingReplace:
             provider.amend_order("C1", ACME, limit_price=Decimal(11))
         )
         await acceptor.wait_until(lambda: bool(acceptor.of_type("G")))
-        await acceptor.send("j", [(372, ref_type), (379, "C1~1"), (380, "3")])
+        reject = [(379, "C1~1"), (380, "3")]
+        if ref_type is not None:
+            reject.append((372, ref_type))
+        await acceptor.send("j", reject)
         await eventually(lambda: provider.session.next_inbound == acceptor.next_out)
         assert not task.done()
         await acceptor.exec_report("C1", "5", "0", wire_id="C1~1", orig="C1")
