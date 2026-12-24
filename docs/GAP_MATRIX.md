@@ -33,6 +33,15 @@ An earlier, uncommitted set of 88 mutants is retired; the committed catalogue re
 
 ## Known limits
 
+- Reconciliation can report a fill mismatch that does not exist.
+  If the venue's fill query lags its status query, and the stream delivers the missing fill while the pass asks for the status a second time, the pass still reports `fill_mismatch`, although ismet and the venue then agree: the detail reads like `ismet has 50 filled, venue reports 50`.
+  This fails closed, and new orders stop until an operator releases the halt.
+  Reproduced on 2026-12-23 by a test that is not in the suite; not fixed.
+- A reconciliation pass can restate an order from an answer older than a fill, and still report itself clean.
+  If the venue holds other terms than ismet does, and a stream fill lands before the pass records them, that record is dropped but the pass carries on with what it read earlier.
+  In the reproduction a partially filled order went back to `ACCEPTED` with its fill kept, and kept its quantity of 100 while the venue held 80, in a pass that was complete with no breaks.
+  The next pass corrected both.
+  Reproduced on 2026-12-23 by a test that is not in the suite; not fixed.
 - A lost FIX 150=G before a crash can cause a false overfill halt on restart: the first reconciliation runs before the stream replays busts, so it books the corrected fill while the old one still counts. This fails closed, and clears after an operator release.
 - The first FIX sequence reset of a session period makes the prior period's messages unrequestable. With an order working and a previous connection that did not end with a clean Logout exchange, the reset halts through the quarantine until an operator releases it. After a clean Logout, a report the venue sent while we were logged out is caught only by the reconciliation CumQty comparison on an open order.
 - A FIX SequenceReset-GapFill over a report the venue no longer holds is not visible when it arrives. The next report on that order whose CumQty differs from the fills received, below for a lost bust or correction and above for a lost fill, halts through the quarantine and ends in a `FILL_MISMATCH` break. With no later report, only reconciliation of an open order can catch it.
@@ -103,7 +112,7 @@ An earlier, uncommitted set of 88 mutants is retired; the committed catalogue re
 | Pre-trade risk | Proven | Fails closed. Locates are a caller-supplied hook. |
 | Kill switch | Proven | Across processes. Limit: if the journal is down when it is engaged and the process then stops, the engagement is lost, and this is logged at critical level. |
 | Simulated venue | Built | Faults modelled on broker behaviour from general knowledge, not validated against any broker. |
-| Reconciliation | Proven | Orders, fills including closed orders, positions. The sweep window is durable. |
+| Reconciliation | Proven | Orders, fills including closed orders, positions. The sweep window is durable. Two races with the execution stream are open and listed under Known limits: a false fill mismatch, and a stale restatement in a pass that reports itself clean. |
 | Gross exposure | Built | Current marks refreshed per order, never cost basis. Fails closed across currencies, since no rate table exists. |
 | Brackets, OCO, multi-leg | Missing | Not in the brief's P3 scope, listed for honesty. |
 | Client-side order emulation | Missing | Deliberately absent. |
