@@ -245,6 +245,14 @@ risk = "an order still in flight is declared missing at the venue before unknown
 tests = ["tests/execution/test_manager.py"]
 
 [[mutant]]
+id = "recon-listed-pending-closed-as-never-sent"
+file = "src/ismet/execution/manager.py"
+find = "            closed = await self._never_sent(cid, only_if=state)"
+replace = "            closed = await self._never_sent(cid)"
+risk = "an order whose send returned after a reconciliation pass listed it is closed as never sent while it works at the venue"
+tests = ["tests/execution/test_exposure_and_recovery.py"]
+
+[[mutant]]
 id = "recon-busted-fill-booked-again"
 file = "src/ismet/execution/manager.py"
 find = '''
