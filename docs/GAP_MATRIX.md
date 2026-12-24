@@ -19,14 +19,16 @@ ISMET has never placed an order at a real broker, so it is not production-ready.
 ## Evidence behind "Proven"
 
 - Crash safety: tests in `tests/execution/test_sigkill.py` deliver real `SIGKILL` at each send step and at random moments, and a matrix of simulated crashes covers network faults.
-- Tests that catch regressions: 58 hand-written mutants of the safety-critical code in `mutation/mutants.toml`, covering the order manager, kill switch, journal, order state, pre-trade risk, HTTP retry rules, the FIX session and provider, cancellation, decimal arithmetic, and the bar checks of the conformance suite.
-  All 58 were killed on 2026-11-10 by `uv run --python 3.10 --extra dev python scripts/mutation_check.py`, which takes about 4 minutes.
+- Tests that catch regressions: 59 hand-written mutants of the safety-critical code in `mutation/mutants.toml`, covering the order manager, kill switch, journal, order state, pre-trade risk, HTTP retry rules, the FIX session and provider, cancellation, decimal arithmetic, and the bar checks of the conformance suite.
+  All 59 were killed on 2026-12-23 by `uv run --python 3.10 --extra dev python scripts/mutation_check.py`, which takes about 6 minutes.
   On Python 3.12 or later one mutant, of a workaround only older interpreters need, does not apply and is reported as such.
   Five first survived, and four new tests now kill them.
+  The 59th came with the fix for a reconciliation race that the other 58 did not cover: a pass closed as never sent an order whose send had returned after the pass listed it, and reconciliation then reported it as an orphan and engaged the kill switch.
+  The test that kills it releases the send and the venue's answer by hand, so it does not depend on timing.
   A weekly CI workflow repeats the run, and passed with the 54 mutants then committed on 2026-11-09; a unit test fails when a refactor stops a mutant from applying.
 - Independent review: three fresh-context reviews reproduced about 100 defects in the first version of the core, each fixed with a regression test. A later review covered `ismet.fix`, the adapters, and the rest of the change, by reading and tracing, and its findings were fixed in the same change with regression tests. No second review has judged those fixes.
 
-Mutants are hand-picked, so "58 of 58" says the listed risks are covered, not that all behaviour is.
+Mutants are hand-picked, so "59 of 59" says the listed risks are covered, not that all behaviour is.
 An earlier, uncommitted set of 88 mutants is retired; the committed catalogue replaces it and anyone can rerun it.
 
 ## Known limits
